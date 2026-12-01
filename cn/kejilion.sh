@@ -18871,6 +18871,12 @@ refresh_apps_catalog() {
 		echo -e "${gl_hong}错误: ${gl_bai}${apps_dir} 已存在但不是应用市场 Git 仓库，拒绝覆盖。"
 		return 1
 	fi
+	if [ -f "$apps_dir/.git/config" ] && grep -Fq 'github.com/kejilion/apps' "$apps_dir/.git/config" 2>/dev/null; then
+		if [ -z "$(git -C "$apps_dir" status --porcelain 2>/dev/null)" ]; then
+			echo "检测到旧版上游应用市场目录，正在切换至定制应用源..."
+			rm -rf -- "$apps_dir"
+		fi
+	fi
 	if [ ! -d "$apps_dir/.git" ]; then
 		timeout 30s git clone --depth=1 --branch stanxu "$apps_remote" "$apps_dir" || {
 			echo -e "${gl_hong}应用列表下载失败，拒绝使用不完整配置。${gl_bai}"
