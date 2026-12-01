@@ -18850,6 +18850,7 @@ openclaw_backup_restore_menu() {
 
 
 refresh_apps_catalog() {
+	local expected_app="${1:-auto-x}"
 	local apps_dir="$HOME/apps"
 	local apps_remote="${gh_proxy}github.com/StanXu-symple/apps.git"
 
@@ -18857,11 +18858,11 @@ refresh_apps_catalog() {
 	# launcher.  In that mode do not replace it with the network catalog: the
 	# caller has already selected the exact source revision to install.
 	if [ "${KJ_APPS_SKIP_REFRESH:-0}" = "1" ]; then
-		if [ -f "$apps_dir/auto-x.conf" ]; then
+		if [ -f "$apps_dir/${expected_app}.conf" ]; then
 			echo "已使用 $apps_dir 中的本地应用配置，跳过应用列表刷新。"
 			return 0
 		fi
-		echo "错误: KJ_APPS_SKIP_REFRESH=1，但未找到 $apps_dir/auto-x.conf。"
+		echo "错误: KJ_APPS_SKIP_REFRESH=1，但未找到 $apps_dir/${expected_app}.conf。"
 		return 1
 	fi
 
@@ -18891,7 +18892,7 @@ local sub_choice="$1"
 clear
 cd ~
 echo -e "${gl_kjlan}正在更新应用列表请稍等……${gl_bai}"
-refresh_apps_catalog || return 1
+refresh_apps_catalog "${sub_choice:-}" || return 1
 
 while true; do
 
@@ -22794,7 +22795,7 @@ discourse,yunsou,ahhhhfs,nsgame,gying" \
 		  kejilion
 		  ;;
 	  *)
-		refresh_apps_catalog || return 1
+		refresh_apps_catalog "${sub_choice:-}" || return 1
 		local custom_app="$HOME/apps/${sub_choice}.conf"
 		if [ -f "$custom_app" ]; then
 			. "$custom_app"
@@ -29987,6 +29988,16 @@ else
         auto-x)
             shift
             linux_panel auto-x
+            ;;
+
+        CLIProxyAPI)
+            shift
+            linux_panel CLIProxyAPI
+            ;;
+
+        telegramStoreBot)
+            shift
+            linux_panel telegramStoreBot
             ;;
 
 		app|apps)
