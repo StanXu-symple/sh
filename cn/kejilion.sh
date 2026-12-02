@@ -30006,6 +30006,11 @@ else
             linux_panel telegramStoreBot
             ;;
 
+        museAnyConnect)
+            shift
+            linux_panel museAnyConnect
+            ;;
+
 		app|apps)
 			shift
 			send_stats "应用$@"
