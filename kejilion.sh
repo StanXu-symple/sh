@@ -30177,6 +30177,11 @@ else
             linux_panel museAnyConnect
             ;;
 
+        stanAutoCard)
+            shift
+            linux_panel stanAutoCard
+            ;;
+
 		app|apps)
 			shift
 			send_stats "应用$@"
