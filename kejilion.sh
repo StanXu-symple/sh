@@ -1927,6 +1927,9 @@ web_del() {
 		rm -f -- "/home/web/conf.d/$yuming.conf" > /dev/null 2>&1
 		rm -f -- "/home/web/certs/${yuming}_key.pem" > /dev/null 2>&1
 		rm -f -- "/home/web/certs/${yuming}_cert.pem" > /dev/null 2>&1
+		if declare -F docker_app_on_domain_unbound >/dev/null 2>&1; then
+			docker_app_on_domain_unbound "$yuming" || true
+		fi
 
 		# 将域名转换为数据库名
 		dbname=$(echo "$yuming" | sed -e 's/[^A-Za-z0-9]/_/g')
@@ -3543,6 +3546,155 @@ done
 
 
 
+# 面向接口收集当前应用声明的多域名端点列表（每行格式: key|label|port|route_hint|bound_domain）
+docker_app_collect_domain_endpoints() {
+	declare -F docker_app_domain_endpoints >/dev/null 2>&1 || return 1
+	local endpoints_raw=""
+	endpoints_raw="$(docker_app_domain_endpoints 2>/dev/null)" || return 1
+	[ -n "$endpoints_raw" ] || return 1
+	printf '%s\n' "$endpoints_raw"
+}
+
+# 为单个应用端点绑定反向代理域名并回调应用持久化钩子
+# 返回码: 0=成功绑定, 1=失败, 2=批量模式下用户回车跳过
+docker_app_bind_single_endpoint() {
+	local ep_key="$1" ep_label="$2" ep_port="$3" allow_skip="${4:-false}"
+	case "$ep_port" in
+		''|*[!0-9]*)
+			echo "错误: 端点 [${ep_label}] 端口配置无效 (${ep_port})。" >&2
+			return 1
+			;;
+	esac
+	if [ "$ep_port" -lt 1 ] || [ "$ep_port" -gt 65535 ]; then
+		echo "错误: 端点 [${ep_label}] 端口号超出有效范围 (${ep_port})。" >&2
+		return 1
+	fi
+
+	if [ "$allow_skip" = "true" ]; then
+		ip_address
+		echo ""
+		echo -e "正在配置 [${gl_kjlan}${ep_label}${gl_bai}] -> 127.0.0.1:${ep_port}（本机IP: ${gl_huang}${ipv4_address} ${ipv6_address}${gl_bai}）"
+		read -e -p "请输入绑定至 [${ep_label}] 的域名（直接回车跳过该项）: " yuming
+		if [ -z "${yuming:-}" ]; then
+			echo "已跳过 [${ep_label}] 域名绑定。"
+			return 2
+		fi
+	else
+		echo ""
+		echo "正在配置 [${ep_label}] 域名访问（目标端口: 127.0.0.1:${ep_port}）"
+		add_yuming || return 1
+		if [ -z "${yuming:-}" ]; then
+			echo "错误: 域名不能为空。" >&2
+			return 1
+		fi
+	fi
+
+	ldnmp_Proxy "${yuming}" 127.0.0.1 "${ep_port}" || return 1
+	if declare -F docker_app_on_domain_bound >/dev/null 2>&1; then
+		docker_app_on_domain_bound "${ep_key}" "${yuming}" "${ep_port}" || true
+	fi
+	return 0
+}
+
+# 面向接口的多端口应用「9. 关联多域名访问」交互管理子菜单
+docker_app_manage_multi_domains() {
+	local docker_check_name="${docker_app_service:-$docker_name}"
+	while true; do
+		local endpoints_raw=""
+		endpoints_raw="$(docker_app_collect_domain_endpoints)" || {
+			echo "当前应用未声明多域名端点配置接口。" >&2
+			return 1
+		}
+
+		local -a ep_keys=() ep_labels=() ep_ports=() ep_hints=() ep_domains=()
+		local line="" k="" lbl="" prt="" hnt="" dmn=""
+		while IFS= read -r line; do
+			[ -n "$line" ] || continue
+			IFS='|' read -r k lbl prt hnt dmn <<< "$line"
+			[ -n "$k" ] && [ -n "$prt" ] || continue
+			ep_keys+=("$k")
+			ep_labels+=("$lbl")
+			ep_ports+=("$prt")
+			ep_hints+=("$hnt")
+			ep_domains+=("$dmn")
+		done <<< "$endpoints_raw"
+
+		local count="${#ep_keys[@]}"
+		if [ "$count" -eq 0 ]; then
+			echo "错误: 未解析到有效的应用端点定义。" >&2
+			return 1
+		fi
+
+		echo ""
+		echo "========================================"
+		echo "  ${app_name} 关联多域名访问"
+		echo "========================================"
+		local idx=0
+		while [ "$idx" -lt "$count" ]; do
+			local display_no=$((idx + 1))
+			local bound_text="${ep_domains[$idx]:-未绑定}"
+			echo "  ${display_no}. ${ep_labels[$idx]} -> 127.0.0.1:${ep_ports[$idx]}  入口: ${ep_hints[$idx]:-/}  [已绑定: ${bound_text}]"
+			idx=$((idx + 1))
+		done
+		echo "----------------------------------------"
+		echo "  a. 一键依次配置全部端点域名"
+		echo "  d. 解绑并删除指定域名"
+		echo "  0. 返回应用管理选单"
+		echo "----------------------------------------"
+
+		local sub_choice=""
+		read -e -p "请输入你的选择: " sub_choice
+		case "$sub_choice" in
+			0|"")
+				return 0
+				;;
+			a|A)
+				local bound_any=0 bind_rc=0 i=0
+				while [ "$i" -lt "$count" ]; do
+					if docker_app_bind_single_endpoint "${ep_keys[$i]}" "${ep_labels[$i]}" "${ep_ports[$i]}" "true"; then
+						bound_any=1
+					else
+						bind_rc=$?
+						if [ "$bind_rc" -ne 2 ]; then
+							return 1
+						fi
+					fi
+					i=$((i + 1))
+				done
+				if [ "$bound_any" -eq 1 ]; then
+					block_container_port "$docker_check_name" "$ipv4_address"
+					kpanel_app_write_access_mode domain_only || return 1
+				fi
+				;;
+			d|D)
+				echo "域名格式 example.com 不带https://"
+				web_del || return 1
+				;;
+			*[!0-9]*)
+				echo "无效选择，请重新输入。"
+				;;
+			*)
+				if [ "$sub_choice" -ge 1 ] && [ "$sub_choice" -le "$count" ]; then
+					local target_idx=$((sub_choice - 1))
+					docker_app_bind_single_endpoint \
+						"${ep_keys[$target_idx]}" \
+						"${ep_labels[$target_idx]}" \
+						"${ep_ports[$target_idx]}" \
+						"false" || return 1
+					block_container_port "$docker_check_name" "$ipv4_address"
+					kpanel_app_write_access_mode domain_only || return 1
+				else
+					echo "无效选择，请重新输入。"
+				fi
+				;;
+		esac
+
+		if [ "${KJ_APP_MULTI_DOMAIN_ONCE:-0}" = "1" ]; then
+			return 0
+		fi
+	done
+}
+
 docker_app_plus() {
 	send_stats "$app_name"
 	if [ "${KJ_APP_NONINTERACTIVE:-}" = "1" ]; then
@@ -3576,6 +3728,9 @@ docker_app_plus() {
 		echo "------------------------"
 		echo "5. 添加域名访问     6. 删除域名访问"
 		echo "7. 允许IP+端口访问  8. 阻止IP+端口访问"
+		if docker_app_collect_domain_endpoints >/dev/null 2>&1; then
+			echo "9. 关联多域名访问"
+		fi
 		echo "------------------------"
 		echo "0. 返回上一级选单"
 		echo "------------------------"
@@ -3596,6 +3751,9 @@ docker_app_plus() {
 				if ! declare -F docker_app_install_requires_port >/dev/null 2>&1 \
 					|| docker_app_install_requires_port; then
 					kpanel_app_choose_install_port || return 1
+					if declare -F docker_app_after_choose_port >/dev/null 2>&1; then
+						docker_app_after_choose_port || return 1
+					fi
 				fi
 
 				install jq
@@ -3659,6 +3817,14 @@ docker_app_plus() {
 				local docker_check_name="${docker_app_service:-$docker_name}"
 				block_container_port "$docker_check_name" "$ipv4_address"
 				kpanel_app_write_access_mode domain_only || action_status=1
+				;;
+			9)
+				if docker_app_collect_domain_endpoints >/dev/null 2>&1; then
+					send_stats "${docker_name}多域名访问设置"
+					docker_app_manage_multi_domains || action_status=1
+				else
+					break
+				fi
 				;;
 			*)
 				break
